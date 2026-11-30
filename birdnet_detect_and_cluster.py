@@ -25,11 +25,15 @@ from dataclasses import dataclass
 from typing import Optional
 from enum import Enum
 from functools import partial
+from collections import Counter
+import heapq
 
 IGNORED_LABEL = "unidentified/ambient"
-DEFAULT_LAT = '10.669535'
-DEFAULT_LONG = '124.339787'
+DEFAULT_LAT = '10.245198'
+DEFAULT_LONG = '124.023495'
 CLUSTER_ALGORITHM = 'HDBSCAN'
+HIT_THRESH = 0.1
+N_EXAMPLARS = 5
 
 @dataclass
 class ClusterChunkRow:
@@ -192,13 +196,14 @@ class BirdNetParser(BirdNetParserBase):
     def __init__(self, logger, external_drive, audio_path, cluster_links, detection_links,clips_path, min_confidence,
                  overlap, species_list, gap_tolerance_ms, hdbscan_clusters, umap, umap_viz, analysis_run_text,
                  analyze_file_group, sqlserver_connection, pinecone_key, birdnet_model_version, min_cluster_probability,
-                 species_ignore):
+                 species_ignore, min_confidence_triage, species_list_triage):
         self.external_drive = external_drive
         self.audio_path = audio_path
         self.clips_path = clips_path
         self.cluster_links = cluster_links
         self.detection_links = detection_links
         self.species_list_path = species_list
+        self.species_list_triage = species_list_triage
         self.min_confidence = min_confidence
         self.overlap = overlap
         self.gap_tolerance_ms = gap_tolerance_ms
@@ -212,7 +217,125 @@ class BirdNetParser(BirdNetParserBase):
         self.pinecone_key = pinecone_key
         self.birdnet_model_version = birdnet_model_version
         self.species_ignore = species_ignore
+        self.min_confidence_triage = min_confidence_triage
         BirdNetParserBase.__init__(self, logger=logger)
+
+    def triage_low_threshold(self, run_id):
+        """
+        Detection-only second pass over UNDETECTED chunks (no embeddings).
+        chunks_df needs columns: file, start_time, cluster, birdnet_label.
+        Returns (triage_df, exemplars_df). Only cluster-level counters are kept in memory,
+        plus the top few chunks per cluster.
+        """
+        audio_dir = Path(self.audio_path)
+        params = (run_id, self.min_confidence, self.birdnet_model_version)
+        utilities = SQLServerUtilities(sp='sp_get_clusters_triage',
+                                       sql_server_connection=self.sqlserver_connection,
+                                       params_values=params, params='@run_id=?, @min_confidence=?, @model=?',
+                                       logger=self.logger)
+        chunks_triage = utilities.run_sql_return_params()
+        columns = ['file', 'start_time', 'cluster', 'birdnet_label', 'directory']
+        chunks_df = pd.DataFrame.from_records(chunks_triage, columns=columns)
+
+        # Only undetected chunks that landed in a real cluster (skip -1 noise)
+        undetected = chunks_df[
+            (chunks_df["birdnet_label"] == "Unidentified/Ambient")
+            & (chunks_df["cluster"].astype(str) != "-1")
+            ]
+        print(f"Scoring {len(undetected)} undetected chunk(s) in "
+              f"{undetected['cluster'].nunique()} cluster(s) at min_conf={self.min_confidence_triage}")
+
+        p = self.species_list_triage
+        print("exists:", os.path.isfile(p), "| abs path:", os.path.abspath(p))
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                lines = [l.strip() for l in f if l.strip()]
+            print(len(lines), "line(s); first 3:", lines[:3])
+
+        # Default Analyzer = full global list (not your custom list), so non-bird
+        # classes can score and species outside your list are not hidden.
+        analyzer = (Analyzer(custom_species_list_path=self.species_list_triage,)
+                    if self.species_list_triage else Analyzer())
+
+        stats = {}  # cluster -> counters
+
+        for (directory, file_name), file_rows in undetected.groupby(["directory", "file"], dropna=False):
+            fname = str(file_name)
+            if not fname.lower().endswith(".wav"):
+                fname += ".wav"  # plain string concat: dots in lat/lon are left alone
+            file_path = Path(self.audio_path) / str(directory) / fname
+
+            if not file_path.is_file():
+                print(f"  [Warning] source file not found, skipping: {file_path}")
+                continue
+
+            try:
+                rec = Recording(analyzer=analyzer, path=str(file_path), min_conf=self.min_confidence_triage)
+                rec.analyze()
+            except Exception as e:
+                print(f"  [Warning] detection failed for {file_name}: {e}")
+                continue
+            print(f"  {file_name}: {len(rec.detections)} raw detection(s) at min_conf={self.min_confidence_triage}")
+
+            best = {}
+            for d in rec.detections:
+                key = round(float(d["start_time"]), 1)
+                if key not in best or d["confidence"] > best[key]["confidence"]:
+                    best[key] = d
+
+            for row in file_rows.itertuples(index=False):
+                cluster = str(row.cluster)
+                s = stats.setdefault(cluster, {
+                    "scored": 0, "above": 0, "identified": 0, "conf_sum": 0.0,
+                    "labels": Counter(), "heap": [],
+                })
+                s["scored"] += 1
+
+                d = best.get(round(float(row.start_time), 1))
+                if d is None:
+                    continue
+
+                conf = float(d["confidence"])
+                label = f"{d['common_name']} ({d['scientific_name']})"
+                s["conf_sum"] += conf
+                s["labels"][label] += 1
+                if conf >= HIT_THRESH:
+                    s["above"] += 1
+                if conf >= self.min_confidence:
+                    s["identified"] += 1
+
+                item = (conf, row.directory, row.file, float(row.start_time), label)
+                if len(s["heap"]) < N_EXAMPLARS:
+                    heapq.heappush(s["heap"], item)
+                else:
+                    heapq.heappushpop(s["heap"], item)
+
+        triage_rows, exemplar_rows = [], []
+        for cluster, s in stats.items():
+            dominant, dom_count = (s["labels"].most_common(1)[0]
+                                   if s["labels"] else (None, 0))
+            triage_rows.append({
+                "cluster": cluster,
+                "chunks_scored": s["scored"],
+                "pct_above_thresh": s["above"] / s["scored"],
+                "dominant_label": dominant,
+                "label_consistency": dom_count / s["scored"],
+                "mean_low_conf": s["conf_sum"] / s["scored"],
+                "pct_now_identified": s["identified"] / s["scored"],
+                "min_conf": self.min_confidence_triage,
+                "species_list": self.species_list_triage or "global",
+            })
+            for conf, f, st, label in sorted(s["heap"], reverse=True):
+                exemplar_rows.append({"cluster": cluster, "file": f, "start_time": st,
+                                      "label": label, "low_conf": conf})
+
+        triage_df = pd.DataFrame(triage_rows)
+        if not triage_df.empty:
+            triage_df = triage_df.sort_values(
+                ["pct_above_thresh", "label_consistency"], ascending=False)
+        return triage_df, pd.DataFrame(exemplar_rows)
+
+
 
     def parse_log(self, path):
         with open(path, "r") as f:
@@ -282,7 +405,7 @@ class BirdNetParser(BirdNetParserBase):
                         address.get("quarter")
                         or address.get("suburb")
                         or address.get("neighbourhood")
-                        or "N/A"
+                        or "None"
                 )
             # 2. Municipality / Town / City
             municipality = (
@@ -290,7 +413,7 @@ class BirdNetParser(BirdNetParserBase):
                     or address.get("municipality")
                     or address.get("city")
                     or address.get("city_district")
-                    or "N/A"
+                    or "None"
             )
             # 3. Province / State / County
             province = (
@@ -298,14 +421,14 @@ class BirdNetParser(BirdNetParserBase):
                     or address.get("state_district")
                     or address.get("state")
                     or address.get("county")
-                    or "N/A"
+                    or "Cebu"
             )
             # 4. Broader Region / Island Group
             region = (
                     address.get("ISO3166-2-lvl4")
                     or address.get("region")
                     or address.get("state")
-                    or "N/A"
+                    or "None"
             )
             # 5. Country
             country = address.get("country", "N/A")
@@ -624,8 +747,8 @@ class BirdNetParser(BirdNetParserBase):
                 chunk_id_m = file_path.stem + "_" + str(int(item_m['start_time'] / 3))
                 vector_str = json.dumps(item_e.tolist())
                 values = self.get_abs_chunks_datetime(item_m['file'][:-4], item_m['start_time'], item_m['end_time'])
-
-                audio_samples, sample_rate = librosa.load(file_path, sr=None)
+                # removing this line makes chipbot files work adding makes phone files work
+                #audio_samples, sample_rate = librosa.load(file_path, sr=None)
                 start_sample = int(item_m['start_time'] * sample_rate)
                 end_sample = int(item_m['end_time'] * sample_rate)
                 chunk_samples = audio_samples[start_sample:end_sample]

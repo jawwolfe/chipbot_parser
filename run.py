@@ -2,9 +2,6 @@ from birdnet_detect_and_cluster import BirdNetParser
 from clean_segments import CleanSegments
 from configs import config
 from pathlib import Path
-import requests
-
-from configs.config_sample import MIN_CLUSTER_PROBABILITY
 from ml_parameters.ml_parameters import UMAPParams, HDBSCANClusters
 from connection import SQLServerConnection
 import datetime, logging
@@ -20,6 +17,8 @@ DETECTION_LINKS = config.ROOT_PATH / Path("links_detections")
 CLUSTER_LINKS = config.ROOT_PATH / Path("links_clusters")
 SPECIES_LIST = (config.DRIVE_ROOT /  Path("Users/Andrew Wolfe/PycharmProjectsP/chip_bot_parser/species")
                 / config.SPECIES_LIST)
+SPECIES_LIST_TRIAGE = (config.DRIVE_ROOT /  Path("Users/Andrew Wolfe/PycharmProjectsP/chip_bot_parser/species")
+                / config.SPECIES_LIST_TRIAGE)
 MIN_CONFIDENCE = config.MIN_CONFIDENCE
 OVERLAP = config.OVERLAP
 MIN_CLUSTER_SIZE = config.MIN_CLUSTER_SIZE
@@ -48,6 +47,8 @@ BIRDNET_MODEL_VERSION = config.BIRDNET_MODEL_VERSION
 GAP_TOLERANCE_MS = config.GAP_TOLERANCE_MS
 MIN_CLUSTER_PROBABILITY = config.MIN_CLUSTER_PROBABILITY
 SPECIES_IGNORE_2022_TAXONOMY = config.SPECIES_IGNORE_2022_TAXONOMY
+MIN_CONFIDENCE_TRIAGE = config.MIN_CONFIDENCE_TRIAGE
+SPECIES_LIST_TRIAGE = config.SPECIES_LIST_TRIAGE
 
 
 def initialize_logger():
@@ -96,15 +97,21 @@ parse = BirdNetParser(logger=initialize_logger(), audio_path=AUDIO_PATH, cluster
                       analyze_file_group=ANALYZE_FILE_GROUP, overlap=OVERLAP,
                       sqlserver_connection=initialize_sqlserver(), pinecone_key=PINECONE_KEY,
                       birdnet_model_version=BIRDNET_MODEL_VERSION, min_cluster_probability=MIN_CLUSTER_PROBABILITY,
-                      species_ignore=SPECIES_IGNORE_2022_TAXONOMY)
+                      species_ignore=SPECIES_IGNORE_2022_TAXONOMY, species_list_triage=SPECIES_LIST_TRIAGE,
+                      min_confidence_triage=MIN_CONFIDENCE_TRIAGE)
 
-clean = CleanSegments(logger=initialize_logger(), sqlserver_connection=initialize_sqlserver(),clips_path=CLIPS_PATH)
+clean = CleanSegments(logger=initialize_logger(), sqlserver_connection=initialize_sqlserver(),clips_path=CLIPS_PATH,
+                      links_clusters=CLUSTER_LINKS, links_detections=DETECTION_LINKS)
 #ids = clean.phase1_delete_files()
+#clean.analyze_detections_discrepancies()
 # todo the delete ids is broken
 #clean.phase2_delete_db_rows(ids)
+#parse.rename()
+#parse.clusterer(site_list=[48])
+parse.triage_low_threshold(1)
 
-
-#parse.clusterer(site_list=[17])
-parse.import_file_batch() # does everything from files import, embedding, and detection segmentation
+#parse.import_file_batch() # does everything from files import, embedding, and detection segmentation
 #parse.run_cluster_segmentation(1066)
-#parse.detection_segmentation(17, 'Philippines_Cebu_Pacijan-Lake-Danao-Marsh-East_2026-09-03-111353_2026-09-03-125900')
+#parse.detection_segmentation(23, 'Philippines_Cebu_Tapdasan-Farm-Kabacsanan_2026-09-26-081000_2026-09-26-081000')
+#parse.import_phone_batch()
+
