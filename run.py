@@ -48,7 +48,6 @@ GAP_TOLERANCE_MS = config.GAP_TOLERANCE_MS
 MIN_CLUSTER_PROBABILITY = config.MIN_CLUSTER_PROBABILITY
 SPECIES_IGNORE_2022_TAXONOMY = config.SPECIES_IGNORE_2022_TAXONOMY
 MIN_CONFIDENCE_TRIAGE = config.MIN_CONFIDENCE_TRIAGE
-SPECIES_LIST_TRIAGE = config.SPECIES_LIST_TRIAGE
 
 
 def initialize_logger():
@@ -108,9 +107,9 @@ clean = CleanSegments(logger=initialize_logger(), sqlserver_connection=initializ
 #clean.phase2_delete_db_rows(ids)
 #parse.rename()
 #parse.clusterer(site_list=[48])
-parse.triage_low_threshold(1)
+#parse.triage_low_threshold(1)
 
-#parse.import_file_batch() # does everything from files import, embedding, and detection segmentation
+parse.import_file_batch() # does everything from files import, embedding, and detection segmentation
 #parse.run_cluster_segmentation(1066)
 #parse.detection_segmentation(23, 'Philippines_Cebu_Tapdasan-Farm-Kabacsanan_2026-09-26-081000_2026-09-26-081000')
 #parse.import_phone_batch()

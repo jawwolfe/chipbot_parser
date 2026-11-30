@@ -32,7 +32,7 @@ IGNORED_LABEL = "unidentified/ambient"
 DEFAULT_LAT = '10.245198'
 DEFAULT_LONG = '124.023495'
 CLUSTER_ALGORITHM = 'HDBSCAN'
-HIT_THRESH = 0.1
+HIT_THRESH = 0.2
 N_EXAMPLARS = 5
 
 @dataclass
@@ -234,7 +234,7 @@ class BirdNetParser(BirdNetParserBase):
                                        params_values=params, params='@run_id=?, @min_confidence=?, @model=?',
                                        logger=self.logger)
         chunks_triage = utilities.run_sql_return_params()
-        columns = ['file', 'start_time', 'cluster', 'birdnet_label', 'directory']
+        columns = ['file', 'start_time', 'cluster', 'birdnet_label', 'directory', 'chunk_id']
         chunks_df = pd.DataFrame.from_records(chunks_triage, columns=columns)
 
         # Only undetected chunks that landed in a real cluster (skip -1 noise)
@@ -298,44 +298,46 @@ class BirdNetParser(BirdNetParserBase):
                 conf = float(d["confidence"])
                 label = f"{d['common_name']} ({d['scientific_name']})"
                 s["conf_sum"] += conf
-                s["labels"][label] += 1
                 if conf >= HIT_THRESH:
                     s["above"] += 1
+                    s["labels"][label] += 1
+                    item = (conf, row.chunk_id, label)
+                    if len(s["heap"]) < N_EXAMPLARS:
+                        heapq.heappush(s["heap"], item)
+                    else:
+                        heapq.heappushpop(s["heap"], item)
                 if conf >= self.min_confidence:
                     s["identified"] += 1
-
-                item = (conf, row.directory, row.file, float(row.start_time), label)
-                if len(s["heap"]) < N_EXAMPLARS:
-                    heapq.heappush(s["heap"], item)
-                else:
-                    heapq.heappushpop(s["heap"], item)
-
         triage_rows, exemplar_rows = [], []
         for cluster, s in stats.items():
             dominant, dom_count = (s["labels"].most_common(1)[0]
                                    if s["labels"] else (None, 0))
-            triage_rows.append({
-                "cluster": cluster,
-                "chunks_scored": s["scored"],
-                "pct_above_thresh": s["above"] / s["scored"],
-                "dominant_label": dominant,
-                "label_consistency": dom_count / s["scored"],
-                "mean_low_conf": s["conf_sum"] / s["scored"],
-                "pct_now_identified": s["identified"] / s["scored"],
-                "min_conf": self.min_confidence_triage,
-                "species_list": self.species_list_triage or "global",
-            })
-            for conf, f, st, label in sorted(s["heap"], reverse=True):
-                exemplar_rows.append({"cluster": cluster, "file": f, "start_time": st,
-                                      "label": label, "low_conf": conf})
+            triage_rows.append([run_id, cluster, s["scored"], s["above"] / s["scored"], dominant, dom_count / s["scored"],
+                 s["conf_sum"] / s["scored"], s["identified"] / s["scored"], self.min_confidence_triage,
+                 str(self.species_list_triage.stem), self.birdnet_model_version])
+            for conf, chunk_id, label in sorted(s["heap"], key=lambda x: x[0], reverse=True):
+                exemplar_rows.append([run_id, int(cluster), chunk_id, label, conf])
 
-        triage_df = pd.DataFrame(triage_rows)
-        if not triage_df.empty:
-            triage_df = triage_df.sort_values(
-                ["pct_above_thresh", "label_consistency"], ascending=False)
-        return triage_df, pd.DataFrame(exemplar_rows)
+        insert_sql = ("INSERT INTO ClusterTriage (RunID, ClusterID, ChunksScored, PctAboveThresh, DominantLabel,"
+                      "LabelConsistency, MeanLowConf, PctNowIdentified, MinConf, SpeciesListName, ModelID)"
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        utilities = SQLServerUtilities(sql=insert_sql, sql_server_connection=self.sqlserver_connection,
+                                       params_values=triage_rows, logger=self.logger)
+        try:
+            utilities.run_plain_sql_bulk_params()
+        except DatabaseIntegrityException as err:
+            msg = "Error with cluster triage bulk insert: " + str(err)
+            self.logger.error(msg)
 
-
+        insert_sql = ("INSERT INTO ClusterTriageExemplar (RunID, ClusterID, ChunkID, Label, LowConf)"
+                      "VALUES (?, ?, ?, ?, ?)")
+        utilities = SQLServerUtilities(sql=insert_sql, sql_server_connection=self.sqlserver_connection,
+                                       params_values=exemplar_rows, logger=self.logger)
+        try:
+            utilities.run_plain_sql_bulk_params()
+        except DatabaseIntegrityException as err:
+            msg = "Error with cluster triage exemplar bulk insert: " + str(err)
+            self.logger.error(msg)
 
     def parse_log(self, path):
         with open(path, "r") as f:
