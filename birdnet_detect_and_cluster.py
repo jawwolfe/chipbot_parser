@@ -865,9 +865,14 @@ class BirdNetParser(BirdNetParserBase):
         my_province = my_locations['province'].replace(' ', '-')
         archive_stem = (my_country + "_" + my_province + "_" + my_site_name + '_' +
                         first_timestamp + "_" + last_timestamp)
-        batch_params = (device_name, gps_wkt, location_id, first_timestamp, last_timestamp, archive_stem)
+
+        utilities = SQLServerUtilities(sp='sp_get_device_id', sql_server_connection=self.sqlserver_connection,
+                                       params_values=device_name, params='@DeviceName=?', logger=self.logger)
+        device_id = utilities.run_sql_return_params()[0][0]
+
+        batch_params = (device_id, gps_wkt, location_id, first_timestamp, last_timestamp, archive_stem)
         utilities = SQLServerUtilities(sp='sp_get_insert_batch', sql_server_connection=self.sqlserver_connection,
-                                       params_values=batch_params, params='@DeviceName=?, @GpsCoordinatesText=?, '
+                                       params_values=batch_params, params='@DeviceID=?, @GpsCoordinatesText=?, '
                                                                           '@LocationID=?, @BatchStart=?, '
                                                                           '@BatchEnd=?, @Directory=?',
                                        logger=self.logger)
@@ -975,9 +980,14 @@ class BirdNetParser(BirdNetParserBase):
             my_province = my_locations['province'].replace(' ', '-')
             archive_stem = (my_country + "_" + my_province + "_" + my_site_name + '_' +
                             first_timestamp + "_" + last_timestamp)
-            batch_params = (my_file_parts[0], gps_wkt, location_id, first_timestamp, last_timestamp, archive_stem)
+
+            utilities = SQLServerUtilities(sp='sp_get_device_id', sql_server_connection=self.sqlserver_connection,
+                                           params_values=my_file_parts[0], params='@DeviceName=?', logger=self.logger)
+            device_id = utilities.run_sql_return_params()[0][0]
+
+            batch_params = (device_id, gps_wkt, location_id, first_timestamp, last_timestamp, archive_stem)
             utilities = SQLServerUtilities(sp='sp_get_insert_batch', sql_server_connection=self.sqlserver_connection,
-                                           params_values=batch_params, params='@DeviceName=?, @GpsCoordinatesText=?, '
+                                           params_values=batch_params, params='@DeviceID=?, @GpsCoordinatesText=?, '
                                                                               '@LocationID=?, @BatchStart=?, '
                                                                               '@BatchEnd=?, @Directory=?',
                                            logger=self.logger)
@@ -1237,7 +1247,7 @@ class BirdNetParser(BirdNetParserBase):
                                        logger=self.logger)
         rows = utilities.run_sql_return_params()
 
-        columns = ['RunID', 'ClusterID', 'ChunkID', 'ClusterProbability', 'DeviceName',
+        columns = ['RunID', 'ClusterID', 'ChunkID', 'ClusterProbability', 'DeviceID',
                    'FileName', 'ChunkIndex', 'AbsStartMS', 'AbsEndMS', 'SegmentGroupID', 'Directory', 'StartSample',
                    'EndSample','PeakDBFS']
         df = pd.DataFrame.from_records(rows, columns=columns)
@@ -1262,7 +1272,7 @@ class BirdNetParser(BirdNetParserBase):
                     start_datetime=row.AbsStartMS,
                     end_datetime=row.AbsEndMS,
                     directory=row.Directory,
-                    device=row.DeviceName,
+                    device=row.DeviceID,
                     start_sample=row.StartSample,
                     end_sample=row.EndSample,
                 )
@@ -1327,7 +1337,7 @@ class BirdNetParser(BirdNetParserBase):
         utilities = SQLServerUtilities(sp='sp_insert_segment',
                                        sql_server_connection=self.sqlserver_connection,
                                        params_values=run_params,
-                                       params='@DeviceName=?, @StartTime=?, @EndTime=?, @ChunkCount=?, '
+                                       params='@DeviceID=?, @StartTime=?, @EndTime=?, @ChunkCount=?, '
                                               '@Species=?, @NewSegmentID=? OUTPUT', logger=self.logger)
         try:
             segment_id = utilities.run_sql_return_params()[0][0]
@@ -1338,7 +1348,7 @@ class BirdNetParser(BirdNetParserBase):
             utilities = SQLServerUtilities(sp='sp_get_segment_id',
                                            sql_server_connection=self.sqlserver_connection,
                                            params_values=run_params,
-                                           params='@DeviceName=?, @StartTime=?, @EndTime=?, @Species=?',
+                                           params='@DeviceID=?, @StartTime=?, @EndTime=?, @Species=?',
                                            logger=self.logger)
             segment_id = utilities.run_sql_return_params()[0][0]
             is_new_segment = False
