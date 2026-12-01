@@ -750,7 +750,7 @@ class BirdNetParser(BirdNetParserBase):
                 vector_str = json.dumps(item_e.tolist())
                 values = self.get_abs_chunks_datetime(item_m['file'][:-4], item_m['start_time'], item_m['end_time'])
                 # removing this line makes chipbot files work adding makes phone files work
-                #audio_samples, sample_rate = librosa.load(file_path, sr=None)
+                # audio_samples, sample_rate = librosa.load(file_path, sr=None)
                 start_sample = int(item_m['start_time'] * sample_rate)
                 end_sample = int(item_m['end_time'] * sample_rate)
                 chunk_samples = audio_samples[start_sample:end_sample]
@@ -769,7 +769,7 @@ class BirdNetParser(BirdNetParserBase):
                 key = (chunk_id, float(self.birdnet_model_version), item_d['scientific_name'])
                 candidate = (chunk_id, float(self.birdnet_model_version),
                              item_d['common_name'] + ' (' + item_d['scientific_name'] + ')',
-                             item_d['confidence'])
+                             item_d['confidence'], str(self.species_list_path.stem))
                 if key not in detect_by_key or candidate[3] > detect_by_key[key][3]:
                     detect_by_key[key] = candidate
 
@@ -799,7 +799,8 @@ class BirdNetParser(BirdNetParserBase):
                 self.logger.error(msg)
 
             if insert_data_detect:
-                insert_sql = "INSERT INTO Detections (ChunkID, ModelID, Species, Confidence) VALUES (?, ?, ?, ?)"
+                insert_sql = ("INSERT INTO Detections (ChunkID, ModelID, Species, Confidence, SpeciesListName) "
+                              "VALUES (?, ?, ?, ?, ?)")
                 utilities = SQLServerUtilities(sql=insert_sql, sql_server_connection=self.sqlserver_connection,
                                                params_values=insert_data_detect, logger=self.logger)
                 try:
@@ -1046,7 +1047,7 @@ class BirdNetParser(BirdNetParserBase):
             summary.write(str(self.gap_tolerance_ms / 1000) + ' gap tolerance (seconds).\n\n')
         summary.close()
 
-    def clusterer(self, batch=None, only_unidentified=True, start_date=None, end_date=None,
+    def clusterer(self, batch=None, start_date=None, end_date=None,
                   site_list = None, level_1 = None, level_2 = None, level_3 = None):
 
         jconfig_payload = {
@@ -1062,36 +1063,36 @@ class BirdNetParser(BirdNetParserBase):
 
         params_json_payload = json.dumps(jconfig_payload, default=vars)
 
-        sql='Select c.[ChunkID], ce.VectorBlob '
-        sql+='from Chunks c '
-        sql+='inner join ChunkEmbeddings ce on c.ChunkID = ce.ChunkID '
-        sql+='inner join Files f on FileFullName = c.[FileName] '
-        sql+='left outer join Detections d on d.ChunkID = c.ChunkID '
-        sql+='inner join [Batches] b on b.BatchID = f.BatchID '
-        sql+='inner join Locations l on l.LocationID = b.LocationID '
-        sql+='where d.DetectionID '
-        if only_unidentified:
-            sql += 'is null '
-        else:
-            sql += 'is not null '
+        conf_clause = ""
+        if self.min_confidence is not None:
+            conf_clause = f"AND d.Confidence >= {float(self.min_confidence)} "
+        sql = (
+            "SELECT c.[ChunkID], ce.VectorBlob "
+            "FROM Chunks c "
+            "INNER JOIN ChunkEmbeddings ce ON ce.ChunkID = c.ChunkID "
+            "INNER JOIN Files f ON f.FileFullName = c.[FileName] "
+            "INNER JOIN [Batches] b ON b.BatchID = f.BatchID "
+            "INNER JOIN Locations l ON l.LocationID = b.LocationID "
+            "WHERE NOT EXISTS (SELECT 1 FROM Detections d "
+            f"WHERE d.ChunkID = c.ChunkID AND d.ModelID = {float(self.birdnet_model_version)} "
+            f"{conf_clause}) "
+        )
         if batch:
-            sql += "and b.BatchID = '" + str(batch) + "' "
+            sql += f"AND b.BatchID = {int(batch)} "
         else:
             if site_list:
-                formatted_sites = ",".join(map(str, site_list))
-                sql += f"and l.SiteID in ({formatted_sites}) "
+                sql += f"AND l.SiteID IN ({','.join(str(int(s)) for s in site_list)}) "
             if level_1:
-                sql += "and l.Level1 in = '" + level_1 + "' "
+                sql += "AND l.Level1 = '" + level_1.replace("'", "''") + "' "
             if level_2:
-                sql += "and l.Level2 in = '" + level_2 + "' "
+                sql += "AND l.Level2 = '" + level_2.replace("'", "''") + "' "
             if level_3:
-                sql += "and l.Level3 in = '" + level_3 + "' "
+                sql += "AND l.Level3 = '" + level_3.replace("'", "''") + "' "
             if start_date and end_date:
-                sql += "and f.DatetimeStart between '" + start_date + "' and '" + end_date + "' "
+                sql += "AND f.DatetimeStart BETWEEN '" + start_date + "' AND '" + end_date + "' "
 
         utilities = SQLServerUtilities(sql=sql, sql_server_connection=self.sqlserver_connection,
                                        logger=self.logger)
-
         records = utilities.run_plain_sql_return()
         chunk_ids = [r[0] for r in records]
         parsed_rows = [
@@ -1134,13 +1135,14 @@ class BirdNetParser(BirdNetParserBase):
         counts_dict = df["cluster"].value_counts().to_dict()
 
         # enter run
-        run_params = (CLUSTER_ALGORITHM, params_json_payload, float(self.birdnet_model_version), only_unidentified,
+        run_params = (CLUSTER_ALGORITHM, params_json_payload, float(self.birdnet_model_version),
                       len(records), start_date, end_date, level_1, level_2, level_3, batch, "", None)
         utilities = SQLServerUtilities(sp='sp_insert_run',
                                        sql_server_connection=self.sqlserver_connection, params_values=run_params,
-                                       params='@Algorithm=?, @Parameters=?, @ModelID=?, @Unidentified=?, @ChunkCount=?, '
+                                       params='@Algorithm=?, @Parameters=?, @ModelID=?, @ChunkCount=?, '
                                               '@StartDate=?, @EndDate=?, @LocationLevel1=?, @LocationLevel2=?, '
-                                              '@LocationLevel3=?, @BatchID=?, @Notes=?, @NewRunID=? OUTPUT', logger=self.logger)
+                                              '@LocationLevel3=?, @BatchID=?, @Notes=?, @NewRunID=? OUTPUT',
+                                       logger=self.logger)
         run_id = utilities.run_sql_return_params(result_scalar=True)[0]
         df['RunID'] = run_id
 
@@ -1198,7 +1200,6 @@ class BirdNetParser(BirdNetParserBase):
         run_path = Path(self.cluster_links) / f"run_{run_id}" / Path(f"summary_run{run_id}.txt")
         with open(run_path, "a") as summary:
             summary.write('Clusters Query: \n')
-            summary.write('Only Unidentified: ' + str(only_unidentified) + '\n')
             summary.write(f'Batch: {batch}\n')
             summary.write(f'Level1: {level_1}\n')
             summary.write(f'Level2: {level_2}\n')
