@@ -31,6 +31,7 @@ import heapq
 IGNORED_LABEL = "unidentified/ambient"
 DEFAULT_LAT = '10.245198'
 DEFAULT_LONG = '124.023495'
+PHONE_MODEL = 'oneplus13-cph2655'
 CLUSTER_ALGORITHM = 'HDBSCAN'
 HIT_THRESH = 0.2
 N_EXAMPLARS = 5
@@ -340,17 +341,29 @@ class BirdNetParser(BirdNetParserBase):
             self.logger.error(msg)
 
     def parse_log(self, path):
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             text = f.read()
+
         lines = text.splitlines()
         entries = []
         last_reading = None
+
+        # Matches both "Temp: 29.71 °C ... | Bat: 100.00" and "Temp: 22.4 C ... | Bat: 100.0% | Free: ..."
         temp_re = re.compile(
-            r"Temp:\s*([\-\d.]+)\s*°C\s*\|\s*Hum:\s*([\-\d.]+)\s*%\s*\|\s*Bat:\s*([\-\d.]+)"
+            r"Temp:\s*([\-\d.]+)\s*°?C\s*\|\s*Hum:\s*([\-\d.]+)\s*%\s*\|\s*Bat:\s*([\-\d.]+)%?"
         )
-        file_re = re.compile(r"^/?([a-zA-Z]{2}-chipbot-[^\s]+)\.wav")
+
+        # Matches filenames with or without sub-index (e.g., aw-chipbot-01 or aw-chipbot-03-3)
+        # and with or without a trailing .wav extension.
+        file_re = re.compile(
+            r"([a-zA-Z]{2}-chipbot-\d+(?:-\d+)?_\d{4}-\d{2}-\d{2}-\d{6}_-?\d+\.\d+_-?\d+\.\d+)(?:\.wav)?"
+        )
+
         for line in lines:
             line = line.strip()
+            if not line:
+                continue
+
             m = temp_re.search(line)
             if m:
                 last_reading = {
@@ -359,17 +372,17 @@ class BirdNetParser(BirdNetParserBase):
                     "Bat": m.group(3),
                 }
                 continue
-            m = file_re.match(line)
+
+            m = file_re.search(line)
             if m and last_reading is not None:
-                filename = m.group(1)
                 entries.append({
-                    "Filename": filename,
+                    "Filename": m.group(1),
                     "Temp": last_reading["Temp"],
                     "Hum": last_reading["Hum"],
                     "Bat": last_reading["Bat"],
                 })
+
         logfilename = os.path.basename(path)
-        # Return as a list containing the single log entry dictionary
         return [{"logfilename": logfilename, "data": entries}]
 
     def peak_dbfs(self, samples: np.ndarray) -> float:
@@ -750,7 +763,7 @@ class BirdNetParser(BirdNetParserBase):
                 vector_str = json.dumps(item_e.tolist())
                 values = self.get_abs_chunks_datetime(item_m['file'][:-4], item_m['start_time'], item_m['end_time'])
                 # removing this line makes chipbot files work adding makes phone files work
-                # audio_samples, sample_rate = librosa.load(file_path, sr=None)
+                audio_samples, sample_rate = librosa.load(file_path, sr=None)
                 start_sample = int(item_m['start_time'] * sample_rate)
                 end_sample = int(item_m['end_time'] * sample_rate)
                 chunk_samples = audio_samples[start_sample:end_sample]
@@ -825,9 +838,9 @@ class BirdNetParser(BirdNetParserBase):
         # clean files:  add _ between date and time, add 00 seconds, append GPS default
         for file in audio_files_ext:
             # see if file has been renamed or not
-            if 'oneplus13-cph2655' not in file.name:
+            if PHONE_MODEL not in file.name:
                 name = "".join(file.stem.rsplit("_", 1))
-                new_name = 'oneplus13-cph2655_' + name.replace(' ', '-') + '00_' +  DEFAULT_LAT + '_' + DEFAULT_LONG + '.wav'
+                new_name = PHONE_MODEL + name.replace(' ', '-') + '00_' +  DEFAULT_LAT + '_' + DEFAULT_LONG + '.wav'
                 new_full_path_name = file.parent / new_name
                 os.rename(file, new_full_path_name)
         # now with one clean batch proceed as chipbot
