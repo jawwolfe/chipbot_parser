@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 from mu_utilities.utilities import SQLServerUtilities
 from mu_utilities.exceptions import DatabaseIntegrityException
-from exceptions import RawAudioBatchException, VerifyFileException
+from exceptions import RawAudioBatchException, VerifyFileException, NoDetections
 from pinecone import Pinecone
 from operator import itemgetter
 import librosa
@@ -1044,6 +1044,10 @@ class BirdNetParser(BirdNetParserBase):
 
     def detection_segmentation(self, batch_id, directory):
         detections = self.fetch_all_detections(batch_id)
+        if not detections:
+            msg = f"No detections found in this batch: {batch_id}"
+            self.logger.error(msg)
+            raise NoDetections(msg)
         segments_detections = self.build_detection_segments(detections, gap_tolerance_ms=self.gap_tolerance_ms)
         clips_root = Path(self.clips_path)
         detection_out = clips_root

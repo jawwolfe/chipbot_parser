@@ -21,3 +21,7 @@ class TaxonomyException(Exception):
 class VerifyFileException(Exception):
     """Image name has incorrect name or artist"""
     pass
+
+class NoDetections(Exception):
+    """No detections were found"""
+    pass
