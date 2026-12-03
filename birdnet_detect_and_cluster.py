@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import requests
 from mu_utilities.utilities import SQLServerUtilities
 from mu_utilities.exceptions import DatabaseIntegrityException
-from exceptions import RawAudioBatchException, VerifyFileException, NoDetections
+from exceptions import RawAudioBatchException, VerifyFileException, NoRecords
 from pinecone import Pinecone
 from operator import itemgetter
 import librosa
@@ -1047,7 +1047,7 @@ class BirdNetParser(BirdNetParserBase):
         if not detections:
             msg = f"No detections found in this batch: {batch_id}"
             self.logger.error(msg)
-            raise NoDetections(msg)
+            raise NoRecords(msg)
         segments_detections = self.build_detection_segments(detections, gap_tolerance_ms=self.gap_tolerance_ms)
         clips_root = Path(self.clips_path)
         detection_out = clips_root
@@ -1121,6 +1121,10 @@ class BirdNetParser(BirdNetParserBase):
         utilities = SQLServerUtilities(sql=sql, sql_server_connection=self.sqlserver_connection,
                                        logger=self.logger)
         records = utilities.run_plain_sql_return()
+        if not records:
+            msg = f"No records found with these cluster query conditions."
+            self.logger.error(msg)
+            raise NoRecords(msg)
         chunk_ids = [r[0] for r in records]
         parsed_rows = [
             json.loads(r[1]) if isinstance(r[1], str) else r[1]
@@ -1384,16 +1388,16 @@ class BirdNetParser(BirdNetParserBase):
                 utilities.run_sql_params()
 
         if current.segment_type == SegmentType.DETECTION:
-            detection_id = current.members[0].detection_id
-            my_params = (detection_id, segment_id)
-            utilities = SQLServerUtilities(sp='sp_insert_segment_detection',
-                                           sql_server_connection=self.sqlserver_connection,
-                                           params_values=my_params,
-                                           params='@DetectionID=?, @SegmentID=?', logger=self.logger)
-            try:
-                utilities.run_sql_params()
-            except DatabaseIntegrityException:
-                self.logger.error("Duplicate segment detection commit rolled back.")
+            for member in current.members:
+                my_params = (member.detection_id, segment_id)
+                utilities = SQLServerUtilities(sp='sp_insert_segment_detection',
+                                               sql_server_connectioSetn=self.sqlserver_connection,
+                                               params_values=my_params,
+                                               params='@DetectionID=?, @SegmentID=?', logger=self.logger)
+                try:
+                    utilities.run_sql_params()
+                except DatabaseIntegrityException:
+                    self.logger.error("Duplicate segment detection commit rolled back.")
 
         if current.segment_type == SegmentType.CLUSTER:
             cluster_id = current.members[0].cluster_id

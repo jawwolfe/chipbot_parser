@@ -22,6 +22,6 @@ class VerifyFileException(Exception):
     """Image name has incorrect name or artist"""
     pass
 
-class NoDetections(Exception):
+class NoRecords(Exception):
     """No detections were found"""
     pass
