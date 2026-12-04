@@ -1695,3 +1695,80 @@ class BirdNetParser(BirdNetParserBase):
                             new_file_path = file_path.parent / new_name
                             print(new_file_path)
                             file_path.rename(new_file_path)
+
+    def carve_exemplar_clips(self, run_id, out_dir, top_n_clusters=30,
+                             min_chunks=15, pad_s=3.0, gain_db=0.0, make_reel=True):
+
+        params = (run_id, min_chunks)
+        utilities = SQLServerUtilities(sp='sp_get_triage_exemplars',
+                                       sql_server_connection=self.sqlserver_connection,
+                                       params_values=params, params='@run_id=?, @min_chunks=?',
+                                       logger=self.logger)
+        chunks_triage = utilities.run_sql_return_params()
+        columns = ['ClusterID', 'DominantLabel', 'PctAboveThresh', 'LabelConsistency', 'ChunkID', 'Label', 'LowConf',
+                   'Directory', 'File', 'StartSec', 'ChunksScored']
+        df = pd.DataFrame.from_records(chunks_triage, columns=columns)
+        if df.empty:
+            print("No exemplars found.")
+            return
+
+        num_cols = ['PctAboveThresh', 'LabelConsistency', 'LowConf', 'StartSec', 'ChunksScored']
+        df[num_cols] = df[num_cols].astype(float)
+
+        ranks = (df.drop_duplicates("ClusterID")
+                   .sort_values(["PctAboveThresh", "LabelConsistency"], ascending=False)
+                   .head(top_n_clusters)["ClusterID"].tolist())
+        out_dir = Path(out_dir)
+
+        for rank, cid in enumerate(ranks, start=1):
+            grp = df[df.ClusterID == cid].sort_values("LowConf", ascending=False)
+            dom = self.sanitize_for_filename(str(grp.iloc[0].DominantLabel or "nolabel"))
+            cluster_dir = out_dir / f"rank{rank:02d}_cluster{cid}_{dom}"
+            cluster_dir.mkdir(parents=True, exist_ok=True)
+
+            reel_params, reel_frames = None, []
+
+            for i, r in enumerate(grp.itertuples(index=False), start=1):
+                fname = str(r.File)
+                if not fname.lower().endswith(".wav"):
+                    fname += ".wav"                      # string concat, never with_suffix
+                src = Path(self.audio_path) / str(r.Directory) / fname
+                if not src.is_file():
+                    print(f"  [Warning] missing {src}")
+                    continue
+
+                with wave.open(str(src), "rb") as wf:
+                    p = wf.getparams()
+                    start = max(0, int(round((r.StartSec - pad_s) * p.framerate)))
+                    end = min(p.nframes, int(round((r.StartSec + 3.0 + pad_s) * p.framerate)))
+                    wf.setpos(start)
+                    frames = wf.readframes(end - start)
+
+                if gain_db and p.sampwidth == 2:         # simple 16-bit gain
+                    arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) * (10 ** (gain_db / 20))
+                    frames = np.clip(arr, -32768, 32767).astype(np.int16).tobytes()
+
+                guess = self.sanitize_for_filename(str(r.Label or "none"))
+                out_name = f"ex{i}_{r.LowConf:.2f}_{guess}_{r.ChunkID}.wav"
+                with wave.open(str(cluster_dir / out_name), "wb") as out_wf:
+                    out_wf.setnchannels(p.nchannels)
+                    out_wf.setsampwidth(p.sampwidth)
+                    out_wf.setframerate(p.framerate)
+                    out_wf.writeframes(frames)
+
+                if make_reel:
+                    fmt = (p.nchannels, p.sampwidth, p.framerate)
+                    if reel_params is None:
+                        reel_params = fmt
+                    if fmt == reel_params:
+                        reel_frames.append(frames)
+
+            if make_reel and reel_frames:
+                nch, sw, fr = reel_params
+                gap = b"\x00" * (sw * nch * int(0.5 * fr))     # 0.5 s of silence between clips
+                with wave.open(str(out_dir / f"rank{rank:02d}_cluster{cid}_{dom}_reel.wav"), "wb") as w:
+                    w.setnchannels(nch); w.setsampwidth(sw); w.setframerate(fr)
+                    for k, fb in enumerate(reel_frames):
+                        w.writeframes(fb)
+                        if k != len(reel_frames) - 1:
+                            w.writeframes(gap)

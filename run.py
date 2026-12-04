@@ -15,6 +15,7 @@ AUDIO_PATH = config.ROOT_PATH / Path("audio_batches")
 CLIPS_PATH = config.ROOT_PATH / Path("segment_clips")
 DETECTION_LINKS = config.ROOT_PATH / Path("links_detections")
 CLUSTER_LINKS = config.ROOT_PATH / Path("links_clusters")
+TRIAGE_CLIPS = config.ROOT_PATH / Path("triage_clips")
 SPECIES_LIST = (config.DRIVE_ROOT /  Path("Users/Andrew Wolfe/PycharmProjectsP/chip_bot_parser/species")
                 / config.SPECIES_LIST)
 SPECIES_LIST_TRIAGE = (config.DRIVE_ROOT /  Path("Users/Andrew Wolfe/PycharmProjectsP/chip_bot_parser/species")
@@ -106,12 +107,13 @@ clean = CleanSegments(logger=initialize_logger(), sqlserver_connection=initializ
 # todo the delete ids is broken
 #clean.phase2_delete_db_rows(ids)
 #parse.rename()
-#parse.clusterer(site_list=[55])
-#parse.triage_low_threshold(5)
+#parse.clusterer(site_list=[13,14,17])
+#parse.triage_low_threshold(1)
 #parse.import_file_batch() # does everything from files import, embedding, and detection segmentation
 #parse.run_cluster_segmentation(1066)
 #parse.detection_segmentation(23, 'Philippines_Cebu_Tapdasan-Farm-Kabacsanan_2026-09-26-081000_2026-09-26-081000')
 # PHONE_MODEL must be in the Devices Table as Phone type.  Update Default LAT and LONG for your location.
 # Should handle filenames right out of Merlin Music directory. Uncomment the oneline of code noted!
 #parse.import_phone_batch()
+parse.carve_exemplar_clips(run_id=1, out_dir=TRIAGE_CLIPS)
 
