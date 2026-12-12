@@ -107,13 +107,14 @@ clean = CleanSegments(logger=initialize_logger(), sqlserver_connection=initializ
 # todo the delete ids is broken
 #clean.phase2_delete_db_rows(ids)
 #parse.rename()
-#parse.clusterer(site_list=[13,14,17])
-#parse.triage_low_threshold(1)
+#parse.clusterer(site_list=[17])
+
+#parse.triage_low_threshold(2)
 #parse.import_file_batch() # does everything from files import, embedding, and detection segmentation
 #parse.run_cluster_segmentation(1066)
 #parse.detection_segmentation(23, 'Philippines_Cebu_Tapdasan-Farm-Kabacsanan_2026-09-26-081000_2026-09-26-081000')
 # PHONE_MODEL must be in the Devices Table as Phone type.  Update Default LAT and LONG for your location.
 # Should handle filenames right out of Merlin Music directory. Uncomment the oneline of code noted!
 #parse.import_phone_batch()
-parse.carve_exemplar_clips(run_id=1, out_dir=TRIAGE_CLIPS)
+parse.carve_exemplar_clips(run_id=2, out_dir=TRIAGE_CLIPS, pad_s=0.5)
 

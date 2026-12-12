@@ -34,7 +34,7 @@ DEFAULT_LONG = '124.023495'
 PHONE_MODEL = 'oneplus13-cph2655'
 CLUSTER_ALGORITHM = 'HDBSCAN'
 HIT_THRESH = 0.2
-N_EXAMPLARS = 5
+N_EXAMPLARS = 7
 
 @dataclass
 class ClusterChunkRow:
@@ -1696,8 +1696,13 @@ class BirdNetParser(BirdNetParserBase):
                             print(new_file_path)
                             file_path.rename(new_file_path)
 
-    def carve_exemplar_clips(self, run_id, out_dir, top_n_clusters=30,
-                             min_chunks=15, pad_s=3.0, gain_db=0.0, make_reel=True):
+
+    def carve_exemplar_clips(self, run_id, out_dir, top_n_clusters=400,
+                             min_chunks=15, pad_s: float = 0.5, gain_db=0.0, make_reel=True):
+
+        pad_s = float(pad_s)
+        if pad_s < 0:
+            raise ValueError(f"pad_s must be >= 0, got {pad_s}")
 
         params = (run_id, min_chunks)
         utilities = SQLServerUtilities(sp='sp_get_triage_exemplars',
@@ -1715,15 +1720,19 @@ class BirdNetParser(BirdNetParserBase):
         num_cols = ['PctAboveThresh', 'LabelConsistency', 'LowConf', 'StartSec', 'ChunksScored']
         df[num_cols] = df[num_cols].astype(float)
 
-        ranks = (df.drop_duplicates("ClusterID")
-                   .sort_values(["PctAboveThresh", "LabelConsistency"], ascending=False)
-                   .head(top_n_clusters)["ClusterID"].tolist())
+        # Still select the top N clusters by quality, but order them by ClusterID
+        # so the folders sort naturally on disk.
+        cluster_ids = (df.drop_duplicates("ClusterID")
+                       .sort_values(["PctAboveThresh", "LabelConsistency"], ascending=False)
+                       .head(top_n_clusters)["ClusterID"].tolist())
+        cluster_ids = sorted(cluster_ids)
         out_dir = Path(out_dir)
 
-        for rank, cid in enumerate(ranks, start=1):
+        for cid in cluster_ids:
             grp = df[df.ClusterID == cid].sort_values("LowConf", ascending=False)
             dom = self.sanitize_for_filename(str(grp.iloc[0].DominantLabel or "nolabel"))
-            cluster_dir = out_dir / f"rank{rank:02d}_cluster{cid}_{dom}"
+            cluster_name = f"Cluster{cid}_{dom}"
+            cluster_dir = out_dir / cluster_name
             cluster_dir.mkdir(parents=True, exist_ok=True)
 
             reel_params, reel_frames = None, []
@@ -1731,7 +1740,7 @@ class BirdNetParser(BirdNetParserBase):
             for i, r in enumerate(grp.itertuples(index=False), start=1):
                 fname = str(r.File)
                 if not fname.lower().endswith(".wav"):
-                    fname += ".wav"                      # string concat, never with_suffix
+                    fname += ".wav"  # string concat, never with_suffix
                 src = Path(self.audio_path) / str(r.Directory) / fname
                 if not src.is_file():
                     print(f"  [Warning] missing {src}")
@@ -1744,7 +1753,7 @@ class BirdNetParser(BirdNetParserBase):
                     wf.setpos(start)
                     frames = wf.readframes(end - start)
 
-                if gain_db and p.sampwidth == 2:         # simple 16-bit gain
+                if gain_db and p.sampwidth == 2:  # simple 16-bit gain
                     arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) * (10 ** (gain_db / 20))
                     frames = np.clip(arr, -32768, 32767).astype(np.int16).tobytes()
 
@@ -1765,9 +1774,11 @@ class BirdNetParser(BirdNetParserBase):
 
             if make_reel and reel_frames:
                 nch, sw, fr = reel_params
-                gap = b"\x00" * (sw * nch * int(0.5 * fr))     # 0.5 s of silence between clips
-                with wave.open(str(out_dir / f"rank{rank:02d}_cluster{cid}_{dom}_reel.wav"), "wb") as w:
-                    w.setnchannels(nch); w.setsampwidth(sw); w.setframerate(fr)
+                gap = b"\x00" * (sw * nch * int(0.5 * fr))  # 0.5 s of silence between clips
+                with wave.open(str(out_dir / f"{cluster_name}_reel.wav"), "wb") as w:
+                    w.setnchannels(nch);
+                    w.setsampwidth(sw);
+                    w.setframerate(fr)
                     for k, fb in enumerate(reel_frames):
                         w.writeframes(fb)
                         if k != len(reel_frames) - 1:
