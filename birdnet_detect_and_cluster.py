@@ -1697,7 +1697,7 @@ class BirdNetParser(BirdNetParserBase):
                             file_path.rename(new_file_path)
 
 
-    def carve_exemplar_clips(self, run_id, out_dir, top_n_clusters=400,
+    def carve_exemplar_clips(self, run_id, out_dir, top_n_clusters=600,
                              min_chunks=15, pad_s: float = 0.5, gain_db=0.0, make_reel=True):
 
         pad_s = float(pad_s)
@@ -1728,6 +1728,7 @@ class BirdNetParser(BirdNetParserBase):
         cluster_ids = sorted(cluster_ids)
         out_dir = Path(out_dir)
 
+        # ... inside carve_exemplar_clips, replacing the body of `for cid in cluster_ids:`
         for cid in cluster_ids:
             grp = df[df.ClusterID == cid].sort_values("LowConf", ascending=False)
             dom = self.sanitize_for_filename(str(grp.iloc[0].DominantLabel or "nolabel"))
@@ -1735,51 +1736,53 @@ class BirdNetParser(BirdNetParserBase):
             cluster_dir = out_dir / cluster_name
             cluster_dir.mkdir(parents=True, exist_ok=True)
 
-            reel_params, reel_frames = None, []
+            reel_fmt, reel_chunks = None, []
 
             for i, r in enumerate(grp.itertuples(index=False), start=1):
                 fname = str(r.File)
                 if not fname.lower().endswith(".wav"):
-                    fname += ".wav"  # string concat, never with_suffix
+                    fname += ".wav"
                 src = Path(self.audio_path) / str(r.Directory) / fname
                 if not src.is_file():
                     print(f"  [Warning] missing {src}")
                     continue
 
-                with wave.open(str(src), "rb") as wf:
-                    p = wf.getparams()
-                    start = max(0, int(round((r.StartSec - pad_s) * p.framerate)))
-                    end = min(p.nframes, int(round((r.StartSec + 3.0 + pad_s) * p.framerate)))
-                    wf.setpos(start)
-                    frames = wf.readframes(end - start)
+                try:
+                    info = sf.info(str(src))
+                    sr = info.samplerate
+                    start = max(0, int(round((r.StartSec - pad_s) * sr)))
+                    end = min(info.frames, int(round((r.StartSec + 3.0 + pad_s) * sr)))
+                    if end <= start:
+                        print(f"  [Warning] empty range for {src}")
+                        continue
+                    # float32 in [-1, 1] regardless of source format (PCM16/24/32 or float)
+                    data, _ = sf.read(str(src), start=start, stop=end,
+                                      dtype="float32", always_2d=True)
+                except Exception as e:
+                    print(f"  [Warning] could not read {src}: {e}")
+                    continue
 
-                if gain_db and p.sampwidth == 2:  # simple 16-bit gain
-                    arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) * (10 ** (gain_db / 20))
-                    frames = np.clip(arr, -32768, 32767).astype(np.int16).tobytes()
+                if gain_db:
+                    data = np.clip(data * (10 ** (gain_db / 20)), -1.0, 1.0)
 
                 guess = self.sanitize_for_filename(str(r.Label or "none"))
                 out_name = f"ex{i}_{r.LowConf:.2f}_{guess}_{r.ChunkID}.wav"
-                with wave.open(str(cluster_dir / out_name), "wb") as out_wf:
-                    out_wf.setnchannels(p.nchannels)
-                    out_wf.setsampwidth(p.sampwidth)
-                    out_wf.setframerate(p.framerate)
-                    out_wf.writeframes(frames)
+                sf.write(str(cluster_dir / out_name), data, sr, subtype="PCM_16")
 
                 if make_reel:
-                    fmt = (p.nchannels, p.sampwidth, p.framerate)
-                    if reel_params is None:
-                        reel_params = fmt
-                    if fmt == reel_params:
-                        reel_frames.append(frames)
+                    fmt = (data.shape[1], sr)
+                    if reel_fmt is None:
+                        reel_fmt = fmt
+                    if fmt == reel_fmt:
+                        reel_chunks.append(data)
 
-            if make_reel and reel_frames:
-                nch, sw, fr = reel_params
-                gap = b"\x00" * (sw * nch * int(0.5 * fr))  # 0.5 s of silence between clips
-                with wave.open(str(out_dir / f"{cluster_name}_reel.wav"), "wb") as w:
-                    w.setnchannels(nch);
-                    w.setsampwidth(sw);
-                    w.setframerate(fr)
-                    for k, fb in enumerate(reel_frames):
-                        w.writeframes(fb)
-                        if k != len(reel_frames) - 1:
-                            w.writeframes(gap)
+            if make_reel and reel_chunks:
+                nch, sr = reel_fmt
+                gap = np.zeros((int(0.5 * sr), nch), dtype="float32")  # 0.5 s silence
+                parts = []
+                for k, chunk in enumerate(reel_chunks):
+                    parts.append(chunk)
+                    if k != len(reel_chunks) - 1:
+                        parts.append(gap)
+                sf.write(str(out_dir / f"{cluster_name}_reel.wav"),
+                         np.concatenate(parts), sr, subtype="PCM_16")
