@@ -278,8 +278,14 @@ class BirdNetParser(BirdNetParserBase):
                 continue
             print(f"  {file_name}: {len(rec.detections)} raw detection(s) at min_conf={self.min_confidence_triage}")
 
+            ignore = {s.strip().lower() for s in self.species_ignore}
+            n_ignored = 0
+
             best = {}
             for d in rec.detections:
+                if str(d["scientific_name"]).strip().lower() in ignore:
+                    n_ignored += 1
+                    continue
                 key = round(float(d["start_time"]), 1)
                 if key not in best or d["confidence"] > best[key]["confidence"]:
                     best[key] = d
