@@ -1726,14 +1726,18 @@ class BirdNetParser(BirdNetParserBase):
                        .sort_values(["PctAboveThresh", "LabelConsistency"], ascending=False)
                        .head(top_n_clusters)["ClusterID"].tolist())
         cluster_ids = sorted(cluster_ids)
+
         out_dir = Path(out_dir)
+        run_str = "run_" + str(run_id)
+        run_dir = out_dir / run_str
+        run_dir.mkdir(parents=True, exist_ok=True)
 
         # ... inside carve_exemplar_clips, replacing the body of `for cid in cluster_ids:`
         for cid in cluster_ids:
             grp = df[df.ClusterID == cid].sort_values("LowConf", ascending=False)
             dom = self.sanitize_for_filename(str(grp.iloc[0].DominantLabel or "nolabel"))
             cluster_name = f"Cluster{cid}_{dom}"
-            cluster_dir = out_dir / cluster_name
+            cluster_dir = run_dir / cluster_name
             cluster_dir.mkdir(parents=True, exist_ok=True)
 
             reel_fmt, reel_chunks = None, []
@@ -1784,5 +1788,5 @@ class BirdNetParser(BirdNetParserBase):
                     parts.append(chunk)
                     if k != len(reel_chunks) - 1:
                         parts.append(gap)
-                sf.write(str(out_dir / f"{cluster_name}_reel.wav"),
+                sf.write(str(run_dir / f"{cluster_name}_reel.wav"),
                          np.concatenate(parts), sr, subtype="PCM_16")
