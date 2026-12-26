@@ -1,6 +1,9 @@
 from mu_utilities.utilities import SQLServerUtilities
 from pathlib import Path
-import re, sys, collections
+import csv
+import os
+import shutil
+import re
 
 ORPHAN_QUERY = """
 SELECT SegmentID FROM Segments
@@ -29,11 +32,12 @@ class CleanSegmentsBase:
         self.logger = logger
 
 class CleanSegments(CleanSegmentsBase):
-    def __init__(self, logger, clips_path, sqlserver_connection, links_detections, links_clusters):
+    def __init__(self, logger, clips_path, sqlserver_connection, links_detections, links_clusters, csv_path):
         self.clips_path = clips_path
         self.detections_path = links_detections
         self.clusters_path = links_clusters
         self.sqlserver_connection = sqlserver_connection
+        self.csv_path = csv_path
         CleanSegmentsBase.__init__(self, logger=logger)
 
     def get_orphaned_segment_ids(self) -> list[int]:
@@ -229,8 +233,7 @@ class CleanSegments(CleanSegmentsBase):
         self.logger.info(
             f"Cleanup complete. Total WAVs scanned: {total_wavs} | Deleted: {deleted_count}"
         )
-
-        sys.exit()
+        '''
         for file_path in unmatched_files:
             filename = file_path.name
             stem = Path(filename).stem
@@ -276,4 +279,47 @@ class CleanSegments(CleanSegmentsBase):
                     file_path.unlink()
                     self.logger.info(f"Deleted orphaned file: {file_path}")
             except Exception as e:
-                self.logger.error(f"Failed to delete {file_path}: {e}")
+                self.logger.error(f"Failed to delete {file_path}: {e}")'''
+
+    def import_worksheets(self, mode='update'):
+        folder = Path(self.csv_path).resolve()
+        archive_dir = folder / "Archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        if not archive_dir.is_dir():
+            raise FileNotFoundError(f"Expected Archive folder at: {archive_dir}")
+        csv_files = [f for f in folder.glob("*.csv") if f.is_file()]
+        for my_file in csv_files:
+            table = my_file.stem
+            with my_file.open(mode="r", encoding="utf-8", newline="") as f:
+                rows = list(csv.DictReader(f))
+            if not rows:
+                print("No rows to process.")
+                return
+            cols = list(rows[0].keys())
+            pk = cols[0]
+
+            utilities = SQLServerUtilities(sql_server_connection=self.sqlserver_connection,
+                                           logger=self.logger)
+            cur, conn = utilities.run_get_cursor_conn()
+            cur.fast_executemany = True
+
+            if mode == "insert":
+                placeholders = ", ".join("?" for _ in cols)
+                col_list = ", ".join(f"[{c}]" for c in cols)
+                sql = f"INSERT INTO [{table}] ({col_list}) VALUES ({placeholders})"
+                params = [[r[c] for c in cols] for r in rows]
+            else:
+                set_cols = cols[1:]
+                set_clause = ", ".join(f"[{c}] = ?" for c in set_cols)
+                sql = f"UPDATE [{table}] SET {set_clause} WHERE [{pk}] = ?"
+                params = [[r[c] for c in set_cols] + [r[pk]] for r in rows]
+
+            cur.executemany(sql, params)
+            conn.commit()
+            cur.close()
+            conn.close()
+            print(f"{mode.upper()} complete: {len(rows)} rows into [{table}] (PK: {pk}).")
+            dest = archive_dir / my_file.name
+            if my_file.is_file() and my_file.resolve() != dest:
+                shutil.move(str(my_file), str(dest))
+                print(f"Archived: {my_file} -> {dest}")
